@@ -11,6 +11,8 @@ import { DoctorProfile } from '../doctor/doctor-profile.entity';
 import { CustomAvailability } from '../doctor/entity/custom-availability.entity';
 import { RecurringAvailability } from '../doctor/entity/recurring-availability.entity';
 import { SchedulingType } from '../doctor/scheduling-type.enum';
+import { NotificationType } from '../notification/notification-type.enum';
+import { NotificationService } from '../notification/notification.service';
 import { PatientProfile } from '../patient/patient-profile.entity';
 import { UserRole } from '../users/user-role.enum';
 import { Appointment } from './appointment.entity';
@@ -43,6 +45,7 @@ export class AppointmentService {
     @InjectRepository(CustomAvailability)
     private readonly customAvailabilityRepository: Repository<CustomAvailability>,
     private readonly dataSource: DataSource,
+    private readonly notificationService: NotificationService,
   ) {}
 
   async createAppointmentFromResolvedSlot(
@@ -120,6 +123,7 @@ export class AppointmentService {
 
     const doctor = await this.doctorProfileRepository.findOne({
       where: { id: dto.doctorId },
+      relations: { user: true },
     });
 
     if (!doctor) {
@@ -196,16 +200,36 @@ export class AppointmentService {
               date,
             );
 
-      return this.createAppointmentFromResolvedSlot(entityManager, {
-        doctor,
-        patient,
-        date,
-        schedulingType: doctor.schedulingType,
-        source: appointmentWindow.source,
-        startTime: appointmentWindow.startTime,
-        endTime: appointmentWindow.endTime,
-        tokenNumber,
-      });
+      const createdAppointment = await this.createAppointmentFromResolvedSlot(
+        entityManager,
+        {
+          doctor,
+          patient,
+          date,
+          schedulingType: doctor.schedulingType,
+          source: appointmentWindow.source,
+          startTime: appointmentWindow.startTime,
+          endTime: appointmentWindow.endTime,
+          tokenNumber,
+        },
+      );
+
+      await this.notificationService.createAppointmentNotification(
+        {
+          appointment: entityManager.getRepository(Appointment).create({
+            id: createdAppointment.id,
+            doctor,
+            patient,
+          }),
+          type: NotificationType.APPOINTMENT_BOOKED,
+          title: 'Appointment booked',
+          message: `Your appointment with Dr. ${doctor.user.name} is booked for ${createdAppointment.date} at ${createdAppointment.startTime}.`,
+          eventKey: this.buildBookedNotificationEventKey(createdAppointment.id),
+        },
+        entityManager,
+      );
+
+      return createdAppointment;
     });
   }
 
@@ -244,46 +268,60 @@ export class AppointmentService {
   }
 
   async cancelAppointment(user: AuthenticatedUser, appointmentId: string) {
-    const appointment = await this.appointmentRepository.findOne({
-      where: { id: appointmentId },
-      relations: {
-        doctor: { user: true },
-        patient: { user: true },
-      },
+    return this.dataSource.transaction(async (entityManager) => {
+      const appointment = await entityManager.getRepository(Appointment).findOne({
+        where: { id: appointmentId },
+        relations: {
+          doctor: { user: true },
+          patient: { user: true },
+        },
+      });
+
+      if (!appointment) {
+        throw new NotFoundException('Appointment not found');
+      }
+
+      if (
+        user.role === UserRole.PATIENT &&
+        appointment.patient.user.id !== user.id
+      ) {
+        throw new ForbiddenException('Cannot cancel this appointment');
+      }
+
+      if (
+        user.role === UserRole.DOCTOR &&
+        appointment.doctor.user.id !== user.id
+      ) {
+        throw new ForbiddenException('Cannot cancel this appointment');
+      }
+
+      if (appointment.status === AppointmentStatus.CANCELLED) {
+        throw new ConflictException('Appointment is already cancelled');
+      }
+
+      this.validateAppointmentChangeCutoff(appointment, 'cancelled');
+
+      appointment.status = AppointmentStatus.CANCELLED;
+      const savedAppointment = await entityManager
+        .getRepository(Appointment)
+        .save(appointment);
+
+      await this.notificationService.createAppointmentNotification(
+        {
+          appointment,
+          type: NotificationType.APPOINTMENT_CANCELLED,
+          title: 'Appointment cancelled',
+          message: `Your appointment for ${appointment.date} at ${appointment.startTime} has been cancelled.`,
+          eventKey: this.buildCancelledNotificationEventKey(appointment.id),
+        },
+        entityManager,
+      );
+
+      return {
+        id: savedAppointment.id,
+        status: savedAppointment.status,
+      };
     });
-
-    if (!appointment) {
-      throw new NotFoundException('Appointment not found');
-    }
-
-    if (
-      user.role === UserRole.PATIENT &&
-      appointment.patient.user.id !== user.id
-    ) {
-      throw new ForbiddenException('Cannot cancel this appointment');
-    }
-
-    if (
-      user.role === UserRole.DOCTOR &&
-      appointment.doctor.user.id !== user.id
-    ) {
-      throw new ForbiddenException('Cannot cancel this appointment');
-    }
-
-    if (appointment.status === AppointmentStatus.CANCELLED) {
-      throw new ConflictException('Appointment is already cancelled');
-    }
-
-    this.validateAppointmentChangeCutoff(appointment, 'cancelled');
-
-    appointment.status = AppointmentStatus.CANCELLED;
-    const savedAppointment =
-      await this.appointmentRepository.save(appointment);
-
-    return {
-      id: savedAppointment.id,
-      status: savedAppointment.status,
-    };
   }
 
   async rescheduleAppointment(
@@ -438,6 +476,22 @@ export class AppointmentService {
       const savedAppointment = await entityManager
         .getRepository(Appointment)
         .save(appointment);
+
+      await this.notificationService.createAppointmentNotification(
+        {
+          appointment,
+          type: NotificationType.APPOINTMENT_RESCHEDULED,
+          title: 'Appointment rescheduled',
+          message: `Your appointment has been rescheduled to ${savedAppointment.date} at ${savedAppointment.startTime}.`,
+          eventKey: this.buildRescheduledNotificationEventKey(
+            appointment.id,
+            savedAppointment.date,
+            savedAppointment.startTime,
+            savedAppointment.endTime,
+          ),
+        },
+        entityManager,
+      );
 
       return {
         id: savedAppointment.id,
@@ -879,6 +933,23 @@ export class AppointmentService {
     const minutes = (totalMinutes % 60).toString().padStart(2, '0');
 
     return `${hours}:${minutes}:00`;
+  }
+
+  private buildBookedNotificationEventKey(appointmentId: string) {
+    return `booked:${appointmentId}`;
+  }
+
+  private buildCancelledNotificationEventKey(appointmentId: string) {
+    return `cancelled:${appointmentId}`;
+  }
+
+  private buildRescheduledNotificationEventKey(
+    appointmentId: string,
+    date: string,
+    startTime: string,
+    endTime: string,
+  ) {
+    return `rescheduled:${appointmentId}:${date}:${startTime}:${endTime}`;
   }
 
   private today() {
