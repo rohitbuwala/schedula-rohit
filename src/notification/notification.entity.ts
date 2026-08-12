@@ -11,7 +11,7 @@ import { PatientProfile } from '../patient/patient-profile.entity';
 import { NotificationType } from './notification-type.enum';
 
 @Entity({ name: 'notifications' })
-@Index('IDX_notifications_appointment_type', ['appointment', 'type'], {
+@Index('IDX_notifications_event_key', ['eventKey'], {
   unique: true,
 })
 export class Notification {
@@ -35,6 +35,9 @@ export class Notification {
 
   @Column({ type: 'text' })
   message: string;
+
+  @Column()
+  eventKey: string;
 
   @Column({ default: false })
   isRead: boolean;

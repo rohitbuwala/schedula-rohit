@@ -224,6 +224,7 @@ export class AppointmentService {
           type: NotificationType.APPOINTMENT_BOOKED,
           title: 'Appointment booked',
           message: `Your appointment with Dr. ${doctor.user.name} is booked for ${createdAppointment.date} at ${createdAppointment.startTime}.`,
+          eventKey: this.buildBookedNotificationEventKey(createdAppointment.id),
         },
         entityManager,
       );
@@ -311,6 +312,7 @@ export class AppointmentService {
           type: NotificationType.APPOINTMENT_CANCELLED,
           title: 'Appointment cancelled',
           message: `Your appointment for ${appointment.date} at ${appointment.startTime} has been cancelled.`,
+          eventKey: this.buildCancelledNotificationEventKey(appointment.id),
         },
         entityManager,
       );
@@ -481,6 +483,12 @@ export class AppointmentService {
           type: NotificationType.APPOINTMENT_RESCHEDULED,
           title: 'Appointment rescheduled',
           message: `Your appointment has been rescheduled to ${savedAppointment.date} at ${savedAppointment.startTime}.`,
+          eventKey: this.buildRescheduledNotificationEventKey(
+            appointment.id,
+            savedAppointment.date,
+            savedAppointment.startTime,
+            savedAppointment.endTime,
+          ),
         },
         entityManager,
       );
@@ -925,6 +933,23 @@ export class AppointmentService {
     const minutes = (totalMinutes % 60).toString().padStart(2, '0');
 
     return `${hours}:${minutes}:00`;
+  }
+
+  private buildBookedNotificationEventKey(appointmentId: string) {
+    return `booked:${appointmentId}`;
+  }
+
+  private buildCancelledNotificationEventKey(appointmentId: string) {
+    return `cancelled:${appointmentId}`;
+  }
+
+  private buildRescheduledNotificationEventKey(
+    appointmentId: string,
+    date: string,
+    startTime: string,
+    endTime: string,
+  ) {
+    return `rescheduled:${appointmentId}:${date}:${startTime}:${endTime}`;
   }
 
   private today() {

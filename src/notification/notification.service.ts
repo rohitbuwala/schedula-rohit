@@ -21,6 +21,7 @@ export class NotificationService {
       type: NotificationType;
       title: string;
       message: string;
+      eventKey: string;
     },
     entityManager?: EntityManager,
   ) {
@@ -29,10 +30,8 @@ export class NotificationService {
 
     const existingNotification = await notificationRepository.findOne({
       where: {
-        appointment: { id: input.appointment.id },
-        type: input.type,
+        eventKey: input.eventKey,
       },
-      relations: { appointment: true },
     });
 
     if (existingNotification) {
@@ -45,12 +44,64 @@ export class NotificationService {
       type: input.type,
       title: input.title,
       message: input.message,
+      eventKey: input.eventKey,
     });
 
     return notificationRepository.save(notification);
   }
 
   async getPatientNotifications(userId: string) {
+    const patient = await this.findPatientByUserId(userId);
+
+    return this.notificationRepository.find({
+      where: { patient: { id: patient.id } },
+      relations: { appointment: true, patient: true },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async markNotificationAsRead(userId: string, notificationId: string) {
+    const patient = await this.findPatientByUserId(userId);
+    const notification = await this.findOwnedNotification(
+      patient.id,
+      notificationId,
+    );
+
+    if (!notification.isRead) {
+      notification.isRead = true;
+      await this.notificationRepository.save(notification);
+    }
+
+    return notification;
+  }
+
+  async markAllNotificationsAsRead(userId: string) {
+    const patient = await this.findPatientByUserId(userId);
+
+    const result = await this.notificationRepository
+      .createQueryBuilder()
+      .update(Notification)
+      .set({ isRead: true })
+      .where('"patientId" = :patientId', { patientId: patient.id })
+      .andWhere('"isRead" = false')
+      .execute();
+
+    return {
+      updatedCount: result.affected ?? 0,
+    };
+  }
+
+  async deleteNotification(userId: string, notificationId: string) {
+    const patient = await this.findPatientByUserId(userId);
+    const notification = await this.findOwnedNotification(
+      patient.id,
+      notificationId,
+    );
+
+    await this.notificationRepository.remove(notification);
+  }
+
+  private async findPatientByUserId(userId: string) {
     const patient = await this.patientProfileRepository.findOne({
       where: { user: { id: userId } },
       relations: { user: true },
@@ -60,10 +111,25 @@ export class NotificationService {
       throw new NotFoundException('Patient profile not found');
     }
 
-    return this.notificationRepository.find({
-      where: { patient: { id: patient.id } },
+    return patient;
+  }
+
+  private async findOwnedNotification(
+    patientId: string,
+    notificationId: string,
+  ) {
+    const notification = await this.notificationRepository.findOne({
+      where: {
+        id: notificationId,
+        patient: { id: patientId },
+      },
       relations: { appointment: true, patient: true },
-      order: { createdAt: 'DESC' },
     });
+
+    if (!notification) {
+      throw new NotFoundException('Notification not found');
+    }
+
+    return notification;
   }
 }
